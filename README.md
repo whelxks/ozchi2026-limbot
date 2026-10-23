@@ -1,1 +1,1 @@
-# ozchi2026-limbot
+![Limbot poster](docs/limbot_poster.png)

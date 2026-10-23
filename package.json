@@ -1,0 +1,27 @@
+{
+  "name": "ozchi2026-limbot",
+  "version": "1.0.0",
+  "description": "![Limbot poster](limbot_poster.png)",
+  "main": "main.js",
+  "scripts": {
+    "dev": "vite",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/whelxks/ozchi2026-limbot.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/whelxks/ozchi2026-limbot/issues"
+  },
+  "homepage": "https://github.com/whelxks/ozchi2026-limbot#readme",
+  "dependencies": {
+    "three": "^0.186.1"
+  },
+  "devDependencies": {
+    "vite": "^8.3.5"
+  }
+}

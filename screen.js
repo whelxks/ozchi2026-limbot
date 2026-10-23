@@ -24,10 +24,10 @@ export function redrawP5() {
 }
 function drawStar(p) {
   p.background(5, 8, 20);
-  p.noFill();
-  p.stroke(255, 0, 0);
-  p.strokeWeight(4);
-  p.circle(p.width / 2, p.height / 2, Math.min(p.width, p.height)); // radius R
+//   p.noFill();
+//   p.stroke(255, 0, 0);
+//   p.strokeWeight(4);
+//   p.circle(p.width / 2, p.height / 2, Math.min(p.width, p.height)); // radius R
 
   const R = Math.min(p.width, p.height) / 2; // = 275 for 550×550
 

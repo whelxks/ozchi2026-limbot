@@ -47,7 +47,7 @@ scene.background = new THREE.Color(0xf0f0f0);
 const camera = new THREE.PerspectiveCamera(
   45,
   window.innerWidth / window.innerHeight,
-  0.01,
+  0.1,
   1000,
 );
 
@@ -159,94 +159,109 @@ new GLTFLoader().load("/device.glb", (gltf) => {
 
   screen = find(root, "Centre_Face_Fixed");
 
+  /* Instead of trying to force a clean 2D image onto the model's messy, triangulated screen mesh, we will create a brand-new, perfectly flat Circle mesh and place it exactly over Centre_Face_Fixed*/
+
   p5Ready.then((canvas) => {
-    p5Texture = new THREE.CanvasTexture(canvas.elt);
-    p5Texture.wrapS = p5Texture.wrapT = THREE.ClampToEdgeWrapping;
-    p5Texture.minFilter = THREE.LinearFilter;
-    p5Texture.magFilter = THREE.LinearFilter;
-    p5Texture.generateMipmaps = false;
+    if (!screen) return;
 
-    /* Instead of trying to force a clean 2D image onto the model's messy, triangulated screen mesh, we will create a brand-new, perfectly flat Circle mesh and place it exactly over Centre_Face_Fixed*/
+    // ---------- 1. Remap UVs ----------
+    const geometry = screen.geometry;
+    geometry.computeBoundingBox();
+    const bbox = geometry.boundingBox;
+    const size = new THREE.Vector3();
+    bbox.getSize(size);
 
-    if (screen) {
-      // 1. OVERWRITE THE BROKEN UVs
-      const geometry = screen.geometry;
-      geometry.computeBoundingBox();
-      const bbox = geometry.boundingBox;
-      const size = new THREE.Vector3();
-      bbox.getSize(size);
-
-      const pos = geometry.attributes.position;
-      const uvs = new Float32Array(pos.count * 2);
-
-      // Find the two largest axes of the mesh (the flat face of the screen)
-      // The smallest axis is the "depth" of the screen.
-      let uAxis = "x",
-        vAxis = "y";
-      const minSize = Math.min(size.x, size.y, size.z);
-      if (size.x === minSize) {
-        uAxis = "z";
-        vAxis = "y";
-      } else if (size.y === minSize) {
-        uAxis = "x";
-        vAxis = "z";
-      } else {
-        uAxis = "x";
-        vAxis = "y";
-      }
-
-      for (let i = 0; i < pos.count; i++) {
-        const x = pos.getX(i),
-          y = pos.getY(i),
-          z = pos.getZ(i);
-
-        // Extract the 2D coordinates based on the largest axes
-        const u = uAxis === "x" ? x : uAxis === "y" ? y : z;
-        const v = vAxis === "x" ? x : vAxis === "y" ? y : z;
-
-        // Normalize to 0.0 - 1.0 range for Three.js
-        // We flip the V axis (1.0 - ...) because p5.js has its origin at the top-left
-        const normU = (u - bbox.min[uAxis]) / size[uAxis];
-        const normV = 1.0 - (v - bbox.min[vAxis]) / size[vAxis];
-
-        uvs[i * 2] = normU;
-        uvs[i * 2 + 1] = normV;
-      }
-
-      // Apply the new perfect UVs
-      geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
-
-      // 2. APPLY THE P5 TEXTURE (with retry loop for p5 readiness)
-      function attachP5Texture() {
-        if (!p5Canvas || !p5Canvas.elt) {
-          setTimeout(attachP5Texture, 30);
-          return;
-        }
-
-        p5Texture = new THREE.CanvasTexture(p5Canvas.elt);
-        p5Texture.wrapS = THREE.ClampToEdgeWrapping;
-        p5Texture.wrapT = THREE.ClampToEdgeWrapping;
-
-        p5Texture.colorSpace = THREE.SRGBColorSpace;
-
-        p5Texture.generateMipmaps = true;
-        p5Texture.minFilter = THREE.LinearMipmapLinearFilter;
-        p5Texture.magFilter = THREE.LinearFilter;
-        p5Texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-
-        // Replace the material on the ORIGINAL mesh
-        screen.material = new THREE.MeshBasicMaterial({
-          map: p5Texture,
-          transparent: false,
-          toneMapped: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -2,
-          polygonOffsetUnits: -2,
-        });
-      }
-
-      attachP5Texture();
+    let uAxis = "x",
+      vAxis = "y";
+    const minSize = Math.min(size.x, size.y, size.z);
+    if (size.x === minSize) {
+      uAxis = "z";
+      vAxis = "y";
+    } else if (size.y === minSize) {
+      uAxis = "x";
+      vAxis = "z";
     }
+
+    const pos = geometry.attributes.position;
+    const uvs = new Float32Array(pos.count * 2);
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i),
+        y = pos.getY(i),
+        z = pos.getZ(i);
+      const u = uAxis === "x" ? x : uAxis === "y" ? y : z;
+      const v = vAxis === "x" ? x : vAxis === "y" ? y : z;
+      uvs[i * 2] = (u - bbox.min[uAxis]) / size[uAxis];
+      uvs[i * 2 + 1] = 1.0 - (v - bbox.min[vAxis]) / size[vAxis];
+    }
+    geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+
+    // ---------- 2. Physically separate the screen from the dial ----------
+    // polygonOffset is a render-time hack. The real fix is to actually move
+    // the screen mesh a hair outward along its own face normal so it can
+    // never be coplanar with the dial beneath it.
+    const depthAxis = ["x", "y", "z"].find((a) => a !== uAxis && a !== vAxis);
+
+    // Topmost model root (walk past the scene node)
+    let top = screen;
+    while (top.parent && top.parent.type !== "Scene") top = top.parent;
+
+    const modelBox = new THREE.Box3().setFromObject(top);
+    const modelCenterWorld = modelBox.getCenter(new THREE.Vector3());
+    const screenCenterWorld = new THREE.Box3()
+      .setFromObject(screen)
+      .getCenter(new THREE.Vector3());
+
+    // Screen's local depth-axis direction, in world space
+    screen.updateWorldMatrix(true, false);
+    const localAxisWorld = new THREE.Vector3();
+    localAxisWorld[depthAxis] = 1;
+    localAxisWorld.transformDirection(screen.matrixWorld);
+
+    // Outward = same side as (screen center - model center)
+    const outward =
+      Math.sign(
+        localAxisWorld.dot(screenCenterWorld.clone().sub(modelCenterWorld)),
+      ) || 1;
+
+    // Nudge: 0.2% of model extent. Bump to 0.005 if flicker persists.
+    const nudge = modelBox.getSize(new THREE.Vector3()).length() * 0.002;
+    const worldDelta = localAxisWorld.multiplyScalar(outward * nudge);
+    const targetWorldPos = screen
+      .getWorldPosition(new THREE.Vector3())
+      .add(worldDelta);
+    screen.parent.worldToLocal(targetWorldPos);
+    screen.position.copy(targetWorldPos);
+
+    console.log(
+      `[screen] nudged ${nudge.toFixed(4)} along local ${depthAxis}×${outward}`,
+    );
+
+    // ---------- 3. Apply the p5 texture ----------
+    function attachP5Texture() {
+      if (!p5Canvas || !p5Canvas.elt) {
+        setTimeout(attachP5Texture, 30);
+        return;
+      }
+
+      p5Texture = new THREE.CanvasTexture(p5Canvas.elt);
+      p5Texture.wrapS = p5Texture.wrapT = THREE.ClampToEdgeWrapping;
+      p5Texture.colorSpace = THREE.SRGBColorSpace;
+      p5Texture.generateMipmaps = true;
+      p5Texture.minFilter = THREE.LinearMipmapLinearFilter;
+      p5Texture.magFilter = THREE.LinearFilter;
+      p5Texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+      screen.material = new THREE.MeshBasicMaterial({
+        map: p5Texture,
+        transparent: false,
+        toneMapped: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1, // safety net only; the mesh nudge does the real work
+        polygonOffsetUnits: -1,
+      });
+    }
+    attachP5Texture();
   });
 
   // Frame the camera on the model
@@ -505,5 +520,6 @@ renderer.setAnimationLoop((timestamp) => {
   redrawP5(); // 1. p5 draws ONE complete frame
   if (p5Texture) p5Texture.needsUpdate = true; // 2. No Flicker: Three.js to re-upload the canvas texture every frame.
   controls.update();
+
   renderer.render(scene, camera); // 3. then render
 });

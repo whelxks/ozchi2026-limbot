@@ -8,6 +8,41 @@ import {
   drawUndo,
   drawMic,
 } from "./components/add_icon_helpers.js";
+import { createPhaseSlider } from "./phases.js";
+import {
+  playRingClick,
+  playVoiceToggle,
+  playButtonPress,
+  onVolumeUp,
+  onVolumeDown,
+} from "./audio.js";
+
+// --- Constants ---
+const TAU = Math.PI * 2;
+const HALF_PI_ = Math.PI / 2;
+
+// audio for dials
+const RING_CLICK_STEP = TAU / 20;
+let ringClickAccum = 0;
+
+// phase slider
+let phaseProgress = 0;
+
+// screen rings
+const MAX_DAYS = 40;
+let rings = [];
+let reaction = null;
+let holding = false;
+let holdStart = 0;
+let lastInteraction = 0;
+
+
+
+
+// screen
+let screenMode = "artwork"; // "voice" || "artwork";
+
+
 
 // --- Setup ---
 const scene = new THREE.Scene();
@@ -74,11 +109,11 @@ const setPress = (obj, fn, { fixedDirection = false, modelCenter } = {}) => {
 
   if (fixedDirection) {
     obj.userData.worldInward = computeInwardDirection(obj, modelCenter);
-    console.log(
-      obj.name,
-      "press direction (world):",
-      obj.userData.worldInward.toArray(),
-    );
+    // console.log(
+    //   obj.name,
+    //   "press direction (world):",
+    //   obj.userData.worldInward.toArray(),
+    // );
   }
 
   pressables.push(obj);
@@ -124,7 +159,12 @@ new GLTFLoader().load("/device.glb", (gltf) => {
   forward_button = find(root, "Bottom_Button_Right_Small_Oval");
   ai_assistant_button = find(root, "Bottom_Button_Centre_Large_Oval");
 
-  screen = find(root, "Center_Face_fixed");
+  // find elements in device.glb
+  //   gltf.scene.traverse((o) => {
+  //     console.log(o.name);
+  //   });
+
+  screen = find(root, "Centre_Face_Fixed");
 
   // Frame the camera on the model
   const box = new THREE.Box3().setFromObject(root);
@@ -141,20 +181,52 @@ new GLTFLoader().load("/device.glb", (gltf) => {
 
   // Button handlers (must be set after the model has loaded)
   // Volume buttons: fixed press direction, so side clicks press the same way as top clicks
-  setPress(plus_vol_button, () => console.log("Volume +"), {
-    fixedDirection: true,
-    modelCenter: center,
-  });
-  setPress(minus_vol_button, () => console.log("Volume -"), {
-    fixedDirection: true,
-    modelCenter: center,
+  setPress(
+    plus_vol_button,
+    () => {
+      console.log("Volume +");
+      onVolumeUp();
+    },
+    {
+      fixedDirection: true,
+      modelCenter: center,
+    },
+  );
+  setPress(
+    minus_vol_button,
+    () => {
+      console.log("Volume -");
+      onVolumeDown();
+    },
+    {
+      fixedDirection: true,
+      modelCenter: center,
+    },
+  );
+
+  setPress(forward_button, () => {
+    console.log("Forward");
+    playButtonPress();
+    if (screenMode === "artwork") {
+      holding = true;
+      holdStart = millis();
+      confirmEmotion();
+    }
+    return;
   });
 
-  // Other buttons: unchanged, move along the clicked face's normal
-  setPress(forward_button, () => console.log("Forward"));
-  setPress(backward_button, () => console.log("Backward"));
-  setPress(ai_assistant_button, () => console.log("AI assistant"));
+  setPress(backward_button, () => {
+    console.log("Backward");
+    // TODO: undo add color??
+  });
 
+  setPress(ai_assistant_button, () => {
+    console.log("AI assistant");
+    playVoiceToggle();
+    screenMode = screenMode === "artwork" ? "voice" : "artwork";
+  });
+
+  // icons for buttons for clarity
   addIcon(forward_button, makeIconTexture(drawTick), center, {
     scale: 0.2,
     offset: [0.1, -0.25],
@@ -287,6 +359,13 @@ renderer.domElement.addEventListener(
   true,
 );
 
+// render phrase slider
+const phaseSlider = createPhaseSlider((p) => {
+  phaseProgress = p;
+});
+
+// TODO: render screen
+
 renderer.domElement.addEventListener("pointermove", (e) => {
   if (!dragging) return;
 
@@ -301,6 +380,14 @@ renderer.domElement.addEventListener("pointermove", (e) => {
 
   dial.rotation.y += SIGN * delta;
   lastAngle = angle;
+
+  // --- fidget-spinner click ticks ---
+  ringClickAccum += Math.abs(delta);
+  const speed = Math.abs(delta);
+  while (ringClickAccum >= RING_CLICK_STEP) {
+    ringClickAccum -= RING_CLICK_STEP;
+    playRingClick(speed);
+  }
 });
 
 function stopDrag(e) {

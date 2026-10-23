@@ -16,6 +16,7 @@ import {
   onVolumeUp,
   onVolumeDown,
 } from "./audio.js";
+import { p5Ready, redrawP5, p5Canvas } from "./screen.js";
 
 // --- Constants ---
 const TAU = Math.PI * 2;
@@ -36,13 +37,8 @@ let holding = false;
 let holdStart = 0;
 let lastInteraction = 0;
 
-
-
-
 // screen
 let screenMode = "artwork"; // "voice" || "artwork";
-
-
 
 // --- Setup ---
 const scene = new THREE.Scene();
@@ -81,6 +77,7 @@ let backward_button = null;
 let ai_assistant_button = null;
 
 let screen = null;
+let p5Texture = null;
 
 // --- Button press state ---
 const pressables = [];
@@ -96,11 +93,7 @@ const find = (root, name) => {
   return o;
 };
 
-// fixedDirection = true: the button always moves along one fixed axis (its
-// thin "depth" axis), no matter which face you click. Used for the volume
-// buttons. Otherwise the button moves along the normal of the face you click.
-
-// because volumne buttons have sides & can be pressed, without fixedDirection, clicking the side would move the button to the sides of the surface
+// fixedDirection = true for vol buttons because volumne buttons have sides & can be pressed, without fixedDirection, clicking the side would move the button to the sides of the surface
 const setPress = (obj, fn, { fixedDirection = false, modelCenter } = {}) => {
   if (!obj) return;
   obj.userData.onPress = fn;
@@ -165,6 +158,96 @@ new GLTFLoader().load("/device.glb", (gltf) => {
   //   });
 
   screen = find(root, "Centre_Face_Fixed");
+
+  p5Ready.then((canvas) => {
+    p5Texture = new THREE.CanvasTexture(canvas.elt);
+    p5Texture.wrapS = p5Texture.wrapT = THREE.ClampToEdgeWrapping;
+    p5Texture.minFilter = THREE.LinearFilter;
+    p5Texture.magFilter = THREE.LinearFilter;
+    p5Texture.generateMipmaps = false;
+
+    /* Instead of trying to force a clean 2D image onto the model's messy, triangulated screen mesh, we will create a brand-new, perfectly flat Circle mesh and place it exactly over Centre_Face_Fixed*/
+
+    if (screen) {
+      // 1. OVERWRITE THE BROKEN UVs
+      const geometry = screen.geometry;
+      geometry.computeBoundingBox();
+      const bbox = geometry.boundingBox;
+      const size = new THREE.Vector3();
+      bbox.getSize(size);
+
+      const pos = geometry.attributes.position;
+      const uvs = new Float32Array(pos.count * 2);
+
+      // Find the two largest axes of the mesh (the flat face of the screen)
+      // The smallest axis is the "depth" of the screen.
+      let uAxis = "x",
+        vAxis = "y";
+      const minSize = Math.min(size.x, size.y, size.z);
+      if (size.x === minSize) {
+        uAxis = "z";
+        vAxis = "y";
+      } else if (size.y === minSize) {
+        uAxis = "x";
+        vAxis = "z";
+      } else {
+        uAxis = "x";
+        vAxis = "y";
+      }
+
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i),
+          y = pos.getY(i),
+          z = pos.getZ(i);
+
+        // Extract the 2D coordinates based on the largest axes
+        const u = uAxis === "x" ? x : uAxis === "y" ? y : z;
+        const v = vAxis === "x" ? x : vAxis === "y" ? y : z;
+
+        // Normalize to 0.0 - 1.0 range for Three.js
+        // We flip the V axis (1.0 - ...) because p5.js has its origin at the top-left
+        const normU = (u - bbox.min[uAxis]) / size[uAxis];
+        const normV = 1.0 - (v - bbox.min[vAxis]) / size[vAxis];
+
+        uvs[i * 2] = normU;
+        uvs[i * 2 + 1] = normV;
+      }
+
+      // Apply the new perfect UVs
+      geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+
+      // 2. APPLY THE P5 TEXTURE (with retry loop for p5 readiness)
+      function attachP5Texture() {
+        if (!p5Canvas || !p5Canvas.elt) {
+          setTimeout(attachP5Texture, 30);
+          return;
+        }
+
+        p5Texture = new THREE.CanvasTexture(p5Canvas.elt);
+        p5Texture.wrapS = THREE.ClampToEdgeWrapping;
+        p5Texture.wrapT = THREE.ClampToEdgeWrapping;
+
+        p5Texture.colorSpace = THREE.SRGBColorSpace;
+
+        p5Texture.generateMipmaps = true;
+        p5Texture.minFilter = THREE.LinearMipmapLinearFilter;
+        p5Texture.magFilter = THREE.LinearFilter;
+        p5Texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+        // Replace the material on the ORIGINAL mesh
+        screen.material = new THREE.MeshBasicMaterial({
+          map: p5Texture,
+          transparent: false,
+          toneMapped: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        });
+      }
+
+      attachP5Texture();
+    }
+  });
 
   // Frame the camera on the model
   const box = new THREE.Box3().setFromObject(root);
@@ -419,6 +502,8 @@ renderer.setAnimationLoop((timestamp) => {
     b.position.lerp(b.userData.targetPos, k);
   }
 
+  redrawP5(); // 1. p5 draws ONE complete frame
+  if (p5Texture) p5Texture.needsUpdate = true; // 2. No Flicker: Three.js to re-upload the canvas texture every frame.
   controls.update();
-  renderer.render(scene, camera);
+  renderer.render(scene, camera); // 3. then render
 });

@@ -209,11 +209,9 @@ export function playUndo() {
 export function onVolumeUp() {
   volumeUp();
   playVolumeBlip();
-  updateVolumeDisplay(getVolume());
 }
 
 export function onVolumeDown() {
   volumeDown();
   playVolumeBlip();
-  updateVolumeDisplay(getVolume());
 }

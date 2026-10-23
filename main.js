@@ -1,6 +1,13 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import {
+  addIcon,
+  makeIconTexture,
+  drawTick,
+  drawUndo,
+  drawMic,
+} from "./components/add_icon_helpers.js";
 
 // --- Setup ---
 const scene = new THREE.Scene();
@@ -26,6 +33,8 @@ scene.add(dirLight);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 
+const timer = new THREE.Timer();
+
 // --- Model objects (assigned once the GLB has loaded) ---
 let dial = null;
 
@@ -36,6 +45,15 @@ let forward_button = null;
 let backward_button = null;
 let ai_assistant_button = null;
 
+let screen = null;
+
+// --- Button press state ---
+const pressables = [];
+let pressDepth = 0.005;
+let activeButton = null;
+
+const _n = new THREE.Vector3();
+const _p = new THREE.Vector3();
 
 const find = (root, name) => {
   const o = root.getObjectByName(name);
@@ -43,9 +61,44 @@ const find = (root, name) => {
   return o;
 };
 
-const setPress = (obj, fn) => {
-  if (obj) obj.userData.onPress = fn;
+// fixedDirection = true: the button always moves along one fixed axis (its
+// thin "depth" axis), no matter which face you click. Used for the volume
+// buttons. Otherwise the button moves along the normal of the face you click.
+
+// because volumne buttons have sides & can be pressed, without fixedDirection, clicking the side would move the button to the sides of the surface
+const setPress = (obj, fn, { fixedDirection = false, modelCenter } = {}) => {
+  if (!obj) return;
+  obj.userData.onPress = fn;
+  obj.userData.restPos = obj.position.clone();
+  obj.userData.targetPos = obj.position.clone();
+
+  if (fixedDirection) {
+    obj.userData.worldInward = computeInwardDirection(obj, modelCenter);
+    console.log(
+      obj.name,
+      "press direction (world):",
+      obj.userData.worldInward.toArray(),
+    );
+  }
+
+  pressables.push(obj);
 };
+
+// Finds the press direction automatically: the button's thinnest axis is its
+// depth, and "outward" is the side facing away from the middle of the model.
+function computeInwardDirection(obj, modelCenter) {
+  const box = new THREE.Box3().setFromObject(obj);
+  const size = box.getSize(new THREE.Vector3());
+  const c = box.getCenter(new THREE.Vector3());
+
+  let axis = "x";
+  if (size.y < size[axis]) axis = "y";
+  if (size.z < size[axis]) axis = "z";
+
+  const outward = new THREE.Vector3();
+  outward[axis] = Math.sign(c[axis] - modelCenter[axis]) || 1;
+  return outward.negate(); // inward
+}
 
 // --- Load model ---
 new GLTFLoader().load("/device.glb", (gltf) => {
@@ -61,6 +114,7 @@ new GLTFLoader().load("/device.glb", (gltf) => {
   });
 
   scene.add(root);
+  root.updateMatrixWorld(true);
 
   dial = find(root, "EMOTION_DIAL_MASTER");
 
@@ -70,39 +124,57 @@ new GLTFLoader().load("/device.glb", (gltf) => {
   forward_button = find(root, "Bottom_Button_Right_Small_Oval");
   ai_assistant_button = find(root, "Bottom_Button_Centre_Large_Oval");
 
-  // Button handlers (must be set after the model has loaded)
-  setPress(plus_vol_button, () => console.log("Volume +"));
-  setPress(minus_vol_button, () => console.log("Volume -"));
-  setPress(forward_button, () => console.log("Forward"));
-  setPress(backward_button, () => console.log("Backward"));
-  setPress(ai_assistant_button, () => console.log("AI assistant"));
+  screen = find(root, "Center_Face_fixed");
 
   // Frame the camera on the model
   const box = new THREE.Box3().setFromObject(root);
   const center = box.getCenter(new THREE.Vector3());
-  const dist = box.getSize(new THREE.Vector3()).length() * 1.2;
+  const size = box.getSize(new THREE.Vector3());
+  const dist = size.length() * 1.2;
+
+  // Scale the press depth to the model's size
+  pressDepth = size.length() * 0.004;
 
   camera.position.set(center.x, center.y + dist * 0.4, center.z + dist);
   controls.target.copy(center);
   controls.update();
+
+  // Button handlers (must be set after the model has loaded)
+  // Volume buttons: fixed press direction, so side clicks press the same way as top clicks
+  setPress(plus_vol_button, () => console.log("Volume +"), {
+    fixedDirection: true,
+    modelCenter: center,
+  });
+  setPress(minus_vol_button, () => console.log("Volume -"), {
+    fixedDirection: true,
+    modelCenter: center,
+  });
+
+  // Other buttons: unchanged, move along the clicked face's normal
+  setPress(forward_button, () => console.log("Forward"));
+  setPress(backward_button, () => console.log("Backward"));
+  setPress(ai_assistant_button, () => console.log("AI assistant"));
+
+  addIcon(forward_button, makeIconTexture(drawTick), center, {
+    scale: 0.2,
+    offset: [0.1, -0.25],
+    spin: 180,
+  });
+  addIcon(backward_button, makeIconTexture(drawUndo), center, {
+    scale: 0.25,
+    offset: [-0.05, -0.25],
+    spin: 210,
+  });
+  addIcon(ai_assistant_button, makeIconTexture(drawMic), center, {
+    scale: 0.3,
+    offset: [0, -0.15],
+    spin: 180,
+  });
 });
 
-// --- Drag the dial ---
-// The dial spins around its parent's Y axis (i.e. dial.rotation.y).
-// If your model spins around a different axis, change SPIN_AXIS and
-// the rotation property used in the pointermove handler.
-const SPIN_AXIS = new THREE.Vector3(0, 1, 0);
-const SIGN = 1; // flip to -1 if the dial turns the wrong way
-
+// --- Pointer helpers ---
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
-const plane = new THREE.Plane();
-const worldAxis = new THREE.Vector3();
-const worldCenter = new THREE.Vector3();
-const hit = new THREE.Vector3();
-
-let dragging = false;
-let lastAngle = 0;
 
 function setPointerFromEvent(e) {
   const rect = renderer.domElement.getBoundingClientRect();
@@ -112,6 +184,50 @@ function setPointerFromEvent(e) {
   );
   raycaster.setFromCamera(pointer, camera);
 }
+
+function isInside(obj, root) {
+  for (let o = obj; o; o = o.parent) if (o === root) return true;
+  return false;
+}
+
+// --- Button press / release ---
+function pressButton(btn, hitInfo) {
+  if (btn.userData.worldInward) {
+    // Fixed direction (volume buttons)
+    btn
+      .getWorldPosition(_p)
+      .addScaledVector(btn.userData.worldInward, pressDepth);
+  } else {
+    // Direction from the clicked face's normal
+    if (!hitInfo.face) return;
+    _n.copy(hitInfo.face.normal).transformDirection(hitInfo.object.matrixWorld);
+    btn.getWorldPosition(_p).addScaledVector(_n, -pressDepth);
+  }
+
+  btn.userData.targetPos.copy(btn.parent.worldToLocal(_p));
+  activeButton = btn;
+}
+
+function releaseButton() {
+  if (!activeButton) return;
+  activeButton.userData.targetPos.copy(activeButton.userData.restPos);
+  activeButton = null;
+}
+
+// --- Drag the dial ---
+// The dial spins around its parent's Y axis (i.e. dial.rotation.y).
+// If your model spins around a different axis, change SPIN_AXIS and
+// the rotation property used in the pointermove handler.
+const SPIN_AXIS = new THREE.Vector3(0, 1, 0);
+const SIGN = 1; // flip to -1 if the dial turns the wrong way
+
+const plane = new THREE.Plane();
+const worldAxis = new THREE.Vector3();
+const worldCenter = new THREE.Vector3();
+const hit = new THREE.Vector3();
+
+let dragging = false;
+let lastAngle = 0;
 
 // Angle of the pointer around the dial's spin axis, measured in the dial's
 // PARENT space (so it doesn't change as the dial itself rotates).
@@ -138,11 +254,6 @@ function getPlaneAngle(e) {
   return Math.atan2(dx, dz);
 }
 
-function isInside(obj, root) {
-  for (let o = obj; o; o = o.parent) if (o === root) return true;
-  return false;
-}
-
 // Capture phase so this runs before OrbitControls and can disable it
 renderer.domElement.addEventListener(
   "pointerdown",
@@ -155,7 +266,10 @@ renderer.domElement.addEventListener(
     // Buttons: first ancestor with an onPress handler
     for (let o = top; o; o = o.parent) {
       if (o.userData.onPress) {
+        pressButton(o, hits[0]);
         o.userData.onPress();
+        controls.enabled = false;
+        renderer.domElement.setPointerCapture(e.pointerId);
         return;
       }
     }
@@ -190,9 +304,10 @@ renderer.domElement.addEventListener("pointermove", (e) => {
 });
 
 function stopDrag(e) {
-  if (!dragging) return;
+  releaseButton();
   dragging = false;
   controls.enabled = true;
+
   if (e && renderer.domElement.hasPointerCapture(e.pointerId)) {
     renderer.domElement.releasePointerCapture(e.pointerId);
   }
@@ -208,7 +323,15 @@ window.addEventListener("resize", () => {
 });
 
 // --- Render loop ---
-renderer.setAnimationLoop(() => {
+renderer.setAnimationLoop((timestamp) => {
+  timer.update(timestamp);
+  const dt = Math.min(timer.getDelta(), 0.1); // clamp so a tab switch doesn't cause a jump
+  const k = 1 - Math.exp(-dt * 30); // higher = snappier
+
+  for (const b of pressables) {
+    b.position.lerp(b.userData.targetPos, k);
+  }
+
   controls.update();
   renderer.render(scene, camera);
 });

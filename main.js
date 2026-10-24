@@ -7,44 +7,38 @@ import {
   drawTick,
   drawUndo,
   drawMic,
-} from "./components/add_icon_helpers.js";
-import { createPhaseSlider } from "./phases.js";
+} from "./helpers/add-icon.js";
+import { createPhaseSlider } from "./components/phases.js";
 import {
   playRingClick,
   playVoiceToggle,
-  playButtonPress,
   onVolumeUp,
   onVolumeDown,
-} from "./audio.js";
-import { p5Ready, redrawP5, p5Canvas } from "./screen.js";
-
-// --- Constants ---
-const TAU = Math.PI * 2;
-const HALF_PI_ = Math.PI / 2;
+} from "./components/audio.js";
+import {
+  p5Ready,
+  redrawP5,
+  p5Canvas,
+  updateLastInteraction,
+  onConfirmEmotion,
+  setLastAngle,
+  switchScreenMode,
+  onUndoEmotion,
+  setDemoFill,
+} from "./components/ring-screen.js";
+import { createCheckbox } from "./components/checkbox.js";
+import { TAU_ } from "./helpers/constants.js";
 
 // audio for dials
-const RING_CLICK_STEP = TAU / 20;
+const RING_CLICK_STEP = TAU_ / 20;
 let ringClickAccum = 0;
-
-// phase slider
-let phaseProgress = 0;
-
-// screen rings
-const MAX_DAYS = 40;
-let rings = [];
-let reaction = null;
-let holding = false;
-let holdStart = 0;
-let lastInteraction = 0;
-
-// screen
-let screenMode = "artwork"; // "voice" || "artwork";
+let lastPointerAngle = 0;
 
 // --- Setup ---
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xf0f0f0);
 
-const camera = new THREE.PerspectiveCamera(
+const threeCamera = new THREE.PerspectiveCamera(
   45,
   window.innerWidth / window.innerHeight,
   0.1,
@@ -61,7 +55,7 @@ const dirLight = new THREE.DirectionalLight(0xffffff, 2);
 dirLight.position.set(3, 5, 4);
 scene.add(dirLight);
 
-const controls = new OrbitControls(camera, renderer.domElement);
+const controls = new OrbitControls(threeCamera, renderer.domElement);
 controls.enableDamping = true;
 
 const timer = new THREE.Timer();
@@ -115,9 +109,9 @@ const setPress = (obj, fn, { fixedDirection = false, modelCenter } = {}) => {
 // Finds the press direction automatically: the button's thinnest axis is its
 // depth, and "outward" is the side facing away from the middle of the model.
 function computeInwardDirection(obj, modelCenter) {
-  const box = new THREE.Box3().setFromObject(obj);
-  const size = box.getSize(new THREE.Vector3());
-  const c = box.getCenter(new THREE.Vector3());
+  const threeBox = new THREE.Box3().setFromObject(obj);
+  const size = threeBox.getSize(new THREE.Vector3());
+  const c = threeBox.getCenter(new THREE.Vector3());
 
   let axis = "x";
   if (size.y < size[axis]) axis = "y";
@@ -145,6 +139,7 @@ new GLTFLoader().load("/device.glb", (gltf) => {
   root.updateMatrixWorld(true);
 
   dial = find(root, "EMOTION_DIAL_MASTER");
+  setLastAngle(dial.rotation.y);
 
   plus_vol_button = find(root, "Volume_Plus_Raised_Horizontal");
   minus_vol_button = find(root, "Volume_Minus_Raised");
@@ -247,8 +242,8 @@ new GLTFLoader().load("/device.glb", (gltf) => {
       p5Texture = new THREE.CanvasTexture(p5Canvas.elt);
       p5Texture.wrapS = p5Texture.wrapT = THREE.ClampToEdgeWrapping;
       p5Texture.colorSpace = THREE.SRGBColorSpace;
-      p5Texture.generateMipmaps = true;
-      p5Texture.minFilter = THREE.LinearMipmapLinearFilter;
+      p5Texture.generateMipmaps = false;
+      p5Texture.minFilter = THREE.LinearFilter; // THREE.LinearMipmapLinearFilter;
       p5Texture.magFilter = THREE.LinearFilter;
       p5Texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
 
@@ -256,6 +251,7 @@ new GLTFLoader().load("/device.glb", (gltf) => {
         map: p5Texture,
         transparent: false,
         toneMapped: false,
+        side: THREE.DoubleSide,
         polygonOffset: true,
         polygonOffsetFactor: -1, // safety net only; the mesh nudge does the real work
         polygonOffsetUnits: -1,
@@ -273,7 +269,7 @@ new GLTFLoader().load("/device.glb", (gltf) => {
   // Scale the press depth to the model's size
   pressDepth = size.length() * 0.004;
 
-  camera.position.set(center.x, center.y + dist * 0.4, center.z + dist);
+  threeCamera.position.set(center.x, center.y + dist * 0.4, center.z + dist);
   controls.target.copy(center);
   controls.update();
 
@@ -304,24 +300,19 @@ new GLTFLoader().load("/device.glb", (gltf) => {
 
   setPress(forward_button, () => {
     console.log("Forward");
-    playButtonPress();
-    if (screenMode === "artwork") {
-      holding = true;
-      holdStart = millis();
-      confirmEmotion();
-    }
+    onConfirmEmotion();
     return;
   });
 
   setPress(backward_button, () => {
     console.log("Backward");
-    // TODO: undo add color??
+    onUndoEmotion();
   });
 
   setPress(ai_assistant_button, () => {
     console.log("AI assistant");
     playVoiceToggle();
-    screenMode = screenMode === "artwork" ? "voice" : "artwork";
+    switchScreenMode();
   });
 
   // icons for buttons for clarity
@@ -352,7 +343,7 @@ function setPointerFromEvent(e) {
     ((e.clientX - rect.left) / rect.width) * 2 - 1,
     -((e.clientY - rect.top) / rect.height) * 2 + 1,
   );
-  raycaster.setFromCamera(pointer, camera);
+  raycaster.setFromCamera(pointer, threeCamera);
 }
 
 function isInside(obj, root) {
@@ -397,7 +388,6 @@ const worldCenter = new THREE.Vector3();
 const hit = new THREE.Vector3();
 
 let dragging = false;
-let lastAngle = 0;
 
 // Angle of the pointer around the dial's spin axis, measured in the dial's
 // PARENT space (so it doesn't change as the dial itself rotates).
@@ -433,6 +423,8 @@ renderer.domElement.addEventListener(
     if (!hits.length) return;
     const top = hits[0].object;
 
+    updateLastInteraction();
+
     // Buttons: first ancestor with an onPress handler
     for (let o = top; o; o = o.parent) {
       if (o.userData.onPress) {
@@ -449,7 +441,8 @@ renderer.domElement.addEventListener(
       const angle = getPlaneAngle(e);
       if (angle === null) return;
       dragging = true;
-      lastAngle = angle;
+      lastPointerAngle = angle;
+      setLastAngle(dial.rotation.y);
       controls.enabled = false;
       renderer.domElement.setPointerCapture(e.pointerId);
     }
@@ -458,11 +451,15 @@ renderer.domElement.addEventListener(
 );
 
 // render phrase slider
-const phaseSlider = createPhaseSlider((p) => {
-  phaseProgress = p;
-});
+createPhaseSlider(() => {});
 
-// TODO: render screen
+// checkbox to demo when user adds emotion everyday
+createCheckbox({
+  label: "DEMO FILL",
+  title:
+    "Fill every ring with colours (one per day) to preview the finished artwork",
+  onChange: setDemoFill,
+});
 
 renderer.domElement.addEventListener("pointermove", (e) => {
   if (!dragging) return;
@@ -470,14 +467,17 @@ renderer.domElement.addEventListener("pointermove", (e) => {
   const angle = getPlaneAngle(e);
   if (angle === null) return;
 
-  let delta = angle - lastAngle;
+  let delta = angle - lastPointerAngle;
 
   // Handle wrap-around at ±π
   if (delta > Math.PI) delta -= Math.PI * 2;
   if (delta < -Math.PI) delta += Math.PI * 2;
 
   dial.rotation.y += SIGN * delta;
-  lastAngle = angle;
+  lastPointerAngle = angle;
+  setLastAngle(dial.rotation.y);
+
+  updateLastInteraction();
 
   // --- fidget-spinner click ticks ---
   ringClickAccum += Math.abs(delta);
@@ -502,8 +502,8 @@ renderer.domElement.addEventListener("pointercancel", stopDrag);
 
 // --- Resize ---
 window.addEventListener("resize", () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
+  threeCamera.aspect = window.innerWidth / window.innerHeight;
+  threeCamera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
@@ -521,5 +521,5 @@ renderer.setAnimationLoop((timestamp) => {
   if (p5Texture) p5Texture.needsUpdate = true; // 2. No Flicker: Three.js to re-upload the canvas texture every frame.
   controls.update();
 
-  renderer.render(scene, camera); // 3. then render
+  renderer.render(scene, threeCamera); // 3. then render
 });

@@ -1,4 +1,4 @@
-/// <reference types="p5/global" />
+// <reference types="p5/global" />
 
 // ============================================================
 //  RING SCREEN — the digital screen only (p5).
@@ -38,12 +38,15 @@ const BG = [7, 8, 12];
 const DEBUG_SHOW_CANVAS = false;
 // Log dial.rotation.y as you turn the dial (to find DIAL_REST_ANGLE)
 const DEBUG_LOG_DIAL = false;
+// Draw a small swatch at the top of the screen showing the colour the code
+// thinks is under the notch (compare it with the dial)
+const DEBUG_SHOW_SWATCH = false;
 
 // ---------- Dial -> emotion wheel calibration ----------
 // Wheel angles run clockwise from the notch, FEAR = 0.
 // Turn the dial until FEAR (red) sits under the notch, read dial.rotation.y
 // (DEBUG_LOG_DIAL) and paste it here.
-const DIAL_REST_ANGLE = 0;
+const DIAL_REST_ANGLE = 5.692;
 // Flip to -1 if the colours run backwards when you spin the dial.
 const DIAL_DIRECTION = 1;
 
@@ -65,51 +68,18 @@ const WHEEL_STOPS = [
   { angle: (4 / 20) * TAU_, col: [204, 228, 45] }, //  72° hope
   { angle: (5 / 20) * TAU_, col: [165, 228, 42] }, //  90°
   { angle: (6 / 20) * TAU_, col: [108, 227, 40] }, // 108°
-  {
-    angle: (7 / 20) * TAU_,
-    col: [37, 227, 95],
-  }, // 126°
-  {
-    angle: (8 / 20) * TAU_,
-    col: [34, 227, 157],
-  }, // 144° peace
-  {
-    angle: (9 / 20) * TAU_,
-    col: [33, 227, 198],
-  }, // 162°
-  {
-    angle: (10 / 20) * TAU_,
-    col: [30, 223, 226],
-  }, // 180°
-  {
-    angle: (11 / 20) * TAU_,
-    col: [31, 190, 226],
-  }, // 198°
-  {
-    angle: (12 / 20) * TAU_,
-    col: [30, 147, 226],
-  }, // 216° lonely
-  {
-    angle: (13 / 20) * TAU_,
-    col: [29, 72, 226],
-  }, // 234°
-  {
-    angle: (14 / 20) * TAU_,
-    col: [29, 72, 226],
-  }, // 252°
-  {
-    angle: (15 / 20) * TAU_,
-    col: [119, 31, 226],
-  }, // 270°
-  {
-    angle: (16 / 20) * TAU_,
-    col: [172, 30, 226],
-  }, // 288° sad
+  { angle: (7 / 20) * TAU_, col: [37, 227, 95] }, // 126°
+  { angle: (8 / 20) * TAU_, col: [34, 227, 157] }, // 144° peace
+  { angle: (9 / 20) * TAU_, col: [33, 227, 198] }, // 162°
+  { angle: (10 / 20) * TAU_, col: [30, 223, 226] }, // 180°
+  { angle: (11 / 20) * TAU_, col: [31, 190, 226] }, // 198°
+  { angle: (12 / 20) * TAU_, col: [30, 147, 226] }, // 216° lonely
+  { angle: (13 / 20) * TAU_, col: [29, 72, 226] }, // 234°
+  { angle: (14 / 20) * TAU_, col: [29, 72, 226] }, // 252°
+  { angle: (15 / 20) * TAU_, col: [119, 31, 226] }, // 270°
+  { angle: (16 / 20) * TAU_, col: [172, 30, 226] }, // 288° sad
   { angle: (17 / 20) * TAU_, col: [209, 32, 226] }, // 306°
-  {
-    angle: (18 / 20) * TAU_,
-    col: [226, 33, 213],
-  }, // 324°
+  { angle: (18 / 20) * TAU_, col: [226, 33, 213] }, // 324°
   { angle: (19 / 20) * TAU_, col: [227, 37, 129] }, // 342°
 ];
 
@@ -159,8 +129,15 @@ export function updateLastInteraction() {
 }
 
 export function setLastAngle(a) {
-  if (DEBUG_LOG_DIAL) console.log("dial.rotation.y =", a);
   dialAngle = a;
+  if (DEBUG_LOG_DIAL) {
+    console.log(
+      "dial.rotation.y =",
+      a.toFixed(3),
+      "-> segment",
+      computeMix().segIndex,
+    );
+  }
 }
 
 export function switchScreenMode() {
@@ -494,7 +471,13 @@ function computeMix() {
     }
   }
 
-  return { col: colorAt(WHEEL_STOPS, wheelAngle), wheelAngle, emotion };
+  // The dial's colours are 20 flat segments, so snap to the segment under the
+  // notch instead of blending between neighbours
+  const segIndex =
+    Math.round(wheelAngle / (TAU_ / WHEEL_STOPS.length)) % WHEEL_STOPS.length;
+  const seg = WHEEL_STOPS[segIndex];
+
+  return { col: seg.col, wheelAngle: seg.angle, segIndex, emotion };
 }
 
 // ============================================================
@@ -546,6 +529,13 @@ function drawScreen(now, dt) {
   stroke(0, 0, 0, 120);
   strokeWeight(12);
   ellipse(0, 0, (SCREEN_R - 2) * 2, (SCREEN_R - 2) * 2);
+
+  if (DEBUG_SHOW_SWATCH) {
+    stroke(255);
+    strokeWeight(2);
+    fill(currentMix.col[0], currentMix.col[1], currentMix.col[2]);
+    ellipse(0, -SCREEN_R + 28, 26, 26);
+  }
   pop();
 }
 

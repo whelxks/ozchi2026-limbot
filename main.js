@@ -228,9 +228,9 @@ new GLTFLoader().load("/device.glb", (gltf) => {
     screen.parent.worldToLocal(targetWorldPos);
     screen.position.copy(targetWorldPos);
 
-    console.log(
-      `[screen] nudged ${nudge.toFixed(4)} along local ${depthAxis}×${outward}`,
-    );
+    // console.log(
+    //   `[screen] nudged ${nudge.toFixed(4)} along local ${depthAxis}×${outward}`,
+    // );
 
     // ---------- 3. Apply the p5 texture ----------
     function attachP5Texture() {
@@ -261,15 +261,19 @@ new GLTFLoader().load("/device.glb", (gltf) => {
   });
 
   // Frame the camera on the model
-  const box = new THREE.Box3().setFromObject(root);
-  const center = box.getCenter(new THREE.Vector3());
-  const size = box.getSize(new THREE.Vector3());
-  const dist = size.length() * 1.2;
+  const cameraOnModelBox = new THREE.Box3().setFromObject(root);
+  const center = cameraOnModelBox.getCenter(new THREE.Vector3());
+  const size = cameraOnModelBox.getSize(new THREE.Vector3());
+  const threeDist = size.length() * 1.2;
 
   // Scale the press depth to the model's size
   pressDepth = size.length() * 0.004;
 
-  threeCamera.position.set(center.x, center.y + dist * 0.4, center.z + dist);
+  threeCamera.position.set(
+    center.x,
+    center.y + threeDist * 0.4,
+    center.z + threeDist,
+  );
   controls.target.copy(center);
   controls.update();
 
@@ -278,7 +282,7 @@ new GLTFLoader().load("/device.glb", (gltf) => {
   setPress(
     plus_vol_button,
     () => {
-      console.log("Volume +");
+      // console.log("Volume +");
       onVolumeUp();
     },
     {
@@ -289,7 +293,7 @@ new GLTFLoader().load("/device.glb", (gltf) => {
   setPress(
     minus_vol_button,
     () => {
-      console.log("Volume -");
+      // console.log("Volume -");
       onVolumeDown();
     },
     {
@@ -299,18 +303,18 @@ new GLTFLoader().load("/device.glb", (gltf) => {
   );
 
   setPress(forward_button, () => {
-    console.log("Forward");
+    // console.log("Forward");
     onConfirmEmotion();
     return;
   });
 
   setPress(backward_button, () => {
-    console.log("Backward");
+    // console.log("Backward");
     onUndoEmotion();
   });
 
   setPress(ai_assistant_button, () => {
-    console.log("AI assistant");
+    // console.log("AI assistant");
     playVoiceToggle();
     switchScreenMode();
   });
@@ -338,10 +342,10 @@ const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 
 function setPointerFromEvent(e) {
-  const rect = renderer.domElement.getBoundingClientRect();
+  const threeRect = renderer.domElement.getBoundingClientRect();
   pointer.set(
-    ((e.clientX - rect.left) / rect.width) * 2 - 1,
-    -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    ((e.clientX - threeRect.left) / threeRect.width) * 2 - 1,
+    -((e.clientY - threeRect.top) / threeRect.height) * 2 + 1,
   );
   raycaster.setFromCamera(pointer, threeCamera);
 }
@@ -382,7 +386,7 @@ function releaseButton() {
 const SPIN_AXIS = new THREE.Vector3(0, 1, 0);
 const SIGN = 1; // flip to -1 if the dial turns the wrong way
 
-const plane = new THREE.Plane();
+const threePlane = new THREE.Plane();
 const worldAxis = new THREE.Vector3();
 const worldCenter = new THREE.Vector3();
 const hit = new THREE.Vector3();
@@ -401,9 +405,9 @@ function getPlaneAngle(e) {
   // Plane through the dial's pivot, with its normal along the spin axis
   worldAxis.copy(SPIN_AXIS).transformDirection(parent.matrixWorld);
   worldCenter.copy(dial.position).applyMatrix4(parent.matrixWorld);
-  plane.setFromNormalAndCoplanarPoint(worldAxis, worldCenter);
+  threePlane.setFromNormalAndCoplanarPoint(worldAxis, worldCenter);
 
-  if (!raycaster.ray.intersectPlane(plane, hit)) return null;
+  if (!raycaster.ray.intersectPlane(threePlane, hit)) return null;
 
   // Hit point relative to the pivot, in parent space
   parent.worldToLocal(hit);
